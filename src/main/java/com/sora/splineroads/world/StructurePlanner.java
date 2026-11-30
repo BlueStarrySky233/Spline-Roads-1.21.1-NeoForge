@@ -99,7 +99,7 @@ final class StructurePlanner {
     }
     var derived=built.record.derivedStreetscape(built.record.settings().options().streetscape().crossings(crossings).tunnels(tunnelSpans));
     if(derived!=built.record)built=built.planned(derived);
-    RoadsideBypass.validateFloor(built.mesh,crossings,level.getMinBuildHeight());
+    RoadsideBypass.validateFloor(built.mesh,crossings,RoadBuildWorld.min(level));
     double missingDepth=0;BlockPos obstruction=null;
     for(var span:crossings)if(span.delta()<0)for(double d=Math.max(0,span.start());d<=Math.min(built.mesh.length(),span.end());d+=1){
       var at=RoadStructures.sample(built.mesh,d);
@@ -189,6 +189,14 @@ final class StructurePlanner {
     var terrainReference=built.record.terrainClassificationMesh();
     var terrain=RoadTerrain.read(level,retained,originals,terrainCache);
     var link=LaneTopology.metadata(built.record).link();
+    // A connector's temporary closure is clearance for its crossing deck, not
+    // an invitation to move each new pier farther into the lane to be restored.
+    // Plan shafts against that host's complete lane, independently of this pass.
+    var pierDecks=new IdentityHashMap<Mesh,Mesh>();
+    for(var other:obstacles){var md=LaneTopology.metadata(other.record);
+      var cuts=md.cuts().stream().filter(c->!c.temporary()||!c.connection().equals(built.record.id())).toList();
+      if(cuts.size()!=md.cuts().size())pierDecks.put(other.mesh,other.record.withLanePoints(md.cuts(cuts)).mesh());
+    }
     var stackMesh=RoadStreetscape.resolve(built.mesh,terrain);
     var stackNeighbors=nearby.stream().filter(r->r.record.junction()==null&&r.record.toll()==null&&!r.record.legacyRailway())
         .map(r->RoadStreetscape.resolve(r.mesh,terrain)).toList();
@@ -206,6 +214,7 @@ final class StructurePlanner {
     var ownBridge=new RoadSolidOverlap.Index(RoadInfrastructure.fixedBridgeParts(built.mesh,terrain).stream()
         .filter(p->p.top().stream().anyMatch(v->v.y()>RoadQueries.horizontal(built.mesh,v).sample().center().y()+.05)).toList());
     var railwayAir=RailbedStructures.catenaryClearance(built.record.settings().options().railbed().paths());
+    var pavingCuts=new IdentityHashMap<Mesh,RoadShellOpening>();
     var ground = new RoadStructures.Ground() {
               public boolean sharedDeck(){return sharedDeck;}
               public List<RoadStructures.Part> sharedSupports(Mesh mesh,Sample at,double depth,double width,double offset){
@@ -239,6 +248,17 @@ final class StructurePlanner {
                 return sidewalkSolids.foundation(center,top,width,median,()->terrain.foundation(center,top,width));
               }
               public double surface(double x,double z,double roadY){return terrain.surface(x,z,roadY);}
+              public double walkwaySurface(double x,double z,double roadY){return sidewalkSolids.surface(x,z,roadY);}
+              public List<RoadStructures.Part> pavingSpans(RoadStructures.Part part){
+                List<RoadStructures.Part> pieces=List.of(part);
+                for(var other:nearby){
+                  if(pieces.isEmpty())break;
+                  if(pieces.stream().noneMatch(p->RoadClearance.structureInvades(p,other.mesh,RoadStructureClearance.headroom(other.mesh))))continue;
+                  var cutter=pavingCuts.computeIfAbsent(other.mesh,m->RoadShellOpening.travel(m,0,m.length(),d->RoadStructureClearance.headroom(m)));
+                  pieces=pieces.stream().flatMap(p->cutter.cut(p).stream()).toList();
+                }
+                return pieces;
+              }
 
               public V railJoint(V p,V direction){return railJoin==null?null:railJoin.joint(p,direction);}
               public boolean railPost(V p){return railJoin==null||railJoin.ownsPost(p);}
@@ -330,8 +350,8 @@ final class StructurePlanner {
                       base.stream().mapToDouble(V::x).max().orElseThrow(),base.stream().mapToDouble(V::y).max().orElseThrow()+part.height(),base.stream().mapToDouble(V::z).max().orElseThrow());
                 }
                 for (var other : obstacles) {
-                  if(railA!=null&&RoadRailJoin.sharedRail(other.mesh,railA,railB))continue;
                   if(box.maxX<other.mesh.min().x()-2||box.minX>other.mesh.max().x()+2||box.maxZ<other.mesh.min().z()-2||box.minZ>other.mesh.max().z()+2)continue;
+                  if(railA!=null&&RoadRailJoin.sharedRail(other.mesh,railA,railB))continue;
                   if(roadClearance.cycleBlocked(part,other.mesh))return true;
                   if (box.maxY < other.mesh.min().y() - .05 || box.minY > other.mesh.max().y() + RoadStructureClearance.headroom(other.mesh))
                     continue;
@@ -366,7 +386,7 @@ final class StructurePlanner {
       slabs=new RoadsideBypass(built.mesh,nearby.stream().map(r->r.mesh).toList()).apply(slabs);
       var grading=new ArrayList<>(slabs);nearby.forEach(r->grading.addAll(r.record.structures()));
       slabs=new TactileSurface(grading).gradePaving(slabs);
-      var joins=new SidewalkJoins(nearby.stream().filter(r->Math.abs(r.mesh.first().center().y()-built.mesh.first().center().y())<4).map(r->r.mesh).toList(),nearby.stream().flatMap(r->r.record.structures().stream()).filter(RoadSidewalks::smoothPart).toList());
+      var joins=new SidewalkJoins(nearby.stream().map(r->r.mesh).toList(),nearby.stream().flatMap(r->r.record.structures().stream()).filter(RoadSidewalks::smoothPart).toList());
       var reserved=new ArrayList<>(built.record.structures());
       reserved.addAll(joins.clip(RoadInteractions.openPortal(built,slabs,nearby,all)).stream().filter(RoadSidewalks::smoothPart).toList());
       return built.record.structures(reserved);
@@ -486,7 +506,7 @@ final class StructurePlanner {
     parts=RoadAutoTunnels.enclose(built.mesh,ground,parts,RoadInteractions.tunnelHeadroom(built,all));
     parts=new RoadsideBypass(built.mesh,nearby.stream().map(r->r.mesh).toList()).apply(parts);
     parts=new TactileSurface(grading).gradePaving(parts);
-    var joins=new SidewalkJoins(nearby.stream().filter(r->Math.abs(r.mesh.first().center().y()-built.mesh.first().center().y())<4).map(r->r.mesh).toList(),nearby.stream().flatMap(r->r.record.structures().stream()).filter(RoadSidewalks::smoothPart).toList());
+    var joins=new SidewalkJoins(nearby.stream().map(r->r.mesh).toList(),nearby.stream().flatMap(r->r.record.structures().stream()).filter(RoadSidewalks::smoothPart).toList());
     var result = new ArrayList<>(joins.clip(RoadInteractions.openPortal(built,parts,nearby,all)));
     RoadStructures.terminalPosts(result,ground);
     TollRoads.alignApproachRails(built,nearby,result);

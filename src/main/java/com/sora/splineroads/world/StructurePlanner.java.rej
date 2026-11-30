@@ -1,0 +1,22 @@
+diff a/src/main/java/com/sora/splineroads/world/StructurePlanner.java b/src/main/java/com/sora/splineroads/world/StructurePlanner.java	(rejected hunks)
+@@ -107,9 +107,9 @@ final class StructurePlanner {
+         double lateral=RoadsideBypass.inner(built.mesh,at,span.side())*(1-fraction)+RoadsideBypass.outer(built.mesh,at,span.side())*fraction;
+         V bottom=at.at(span.side()*lateral,RoadsideBypass.SLAB-span.height(d));
+         var pos=BlockPos.containing(bottom.x(),bottom.y()+1e-7,bottom.z());
+-        if(level.hasChunkAt(pos)){
++        if(RoadBuildWorld.loaded(level,pos)){
+           var state=RoadPlanInputs.state(level,pos);
+-          if(!TunnelAir.isAirSpace(state)&&!RoadBlocks.isCollider(state)&&state.getDestroySpeed(level,pos)<0&&pos.getY()+1-bottom.y()>missingDepth){missingDepth=pos.getY()+1-bottom.y();obstruction=pos;}
++          if(!TunnelAir.isAirSpace(state)&&!RoadBlocks.isCollider(state)&&state.getDestroySpeed(RoadBuildWorld.blocks(level),pos)<0&&pos.getY()+1-bottom.y()>missingDepth){missingDepth=pos.getY()+1-bottom.y();obstruction=pos;}
+         }
+       }
+     }
+@@ -381,7 +401,7 @@ final class StructurePlanner {
+                   }
+                   // Use the actual shaft prism and the live deck bands, including
+                   // framed/tilted supports, instead of the voxel-column envelope.
+-                  if(!JunctionSupportSpace.contains(part,other.record.junction())&&RoadStructureClearance.pierBlocked(part,other.mesh,nearby.stream().map(r->r.mesh).toList()))return true;
++                  if(!JunctionSupportSpace.contains(part,other.record.junction())&&RoadStructureClearance.pierBlocked(part,pierDecks.getOrDefault(other.mesh,other.mesh),nearby.stream().map(r->r.mesh).toList()))return true;
+                 }
+                 return false;
+               }

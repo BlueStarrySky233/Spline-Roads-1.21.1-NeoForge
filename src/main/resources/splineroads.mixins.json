@@ -10,7 +10,9 @@
     "BlockNodeMixin"
   ],
   "client": [
-    "RenderRailsMixin"
+    "RenderRailsMixin",
+    "XaeroWorldMapMixin",
+    "XaeroMinimapWriterMixin"
   ],
   "injectors": {
     "defaultRequire": 1

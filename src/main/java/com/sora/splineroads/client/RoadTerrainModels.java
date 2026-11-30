@@ -35,6 +35,7 @@ public final class RoadTerrainModels {
   private static final ModelProperty<List<BakedQuad>> QUADS=new ModelProperty<>();
   private static final ModelProperty<List<BakedQuad>> COVERS=new ModelProperty<>();
   private static final ModelProperty<Integer> FILL_FACES=new ModelProperty<>();
+  private static final ModelProperty<List<BakedQuad>> LIT_FILL=new ModelProperty<>();
   private static final ModelProperty<Double> BLOCK_BOTTOM=new ModelProperty<>();
   private static final ChunkRenderTypeSet SOLID=ChunkRenderTypeSet.of(RenderType.solid());
   private static final Map<Section,Map<Integer,ModelData>> snapshots=new ConcurrentHashMap<>();
@@ -633,6 +634,20 @@ public final class RoadTerrainModels {
         public boolean opaque(int x,int y,int z){var p=new BlockPos(x,y,z);return level.getBlockState(p).getLightBlock(level,p)>=15;}
         public int packed(int x,int y,int z){return samples.computeIfAbsent(new BlockPos(x,y,z),p->net.minecraft.client.renderer.LevelRenderer.getLightColor(level,p));}
       };
+      if(fill!=null&&(Boolean.TRUE.equals(input.get(com.sora.splineroads.world.RoadFillEntity.CUTOUT))
+          ||input.get(com.sora.splineroads.world.RoadFillEntity.OUTLINE)!=null&&!input.get(com.sora.splineroads.world.RoadFillEntity.OUTLINE).isEmpty())){
+        var clean=withoutRoads(input).derive().with(LIT_FILL,null).build();
+        var terrain=getQuads(state,null,RandomSource.create(fill.getSeed(pos)),clean,RenderType.solid());
+        var litFill=new ArrayList<BakedQuad>();
+        for(var quad:terrain){
+          var packed=quad.getVertices().clone();var points=vertices(quad).stream().map(p->p.add(new RoadGeometry.V(pos.getX(),pos.getY(),pos.getZ()))).toList();
+          var face=new RoadSurface.Face(points,0);
+          for(int i=0;i<4;i++)packed[i*8+6]=RoadLighting.sample(face,points.get(i),lighting);
+          litFill.add(new BakedQuad(packed,quad.getTintIndex(),quad.getDirection(),quad.getSprite(),quad.isShade(),false));
+        }
+        input=input.derive().with(LIT_FILL,List.copyOf(litFill)).build();
+      }
+      if(data==null)return withoutRoads(input);
       var lit=new ArrayList<BakedQuad>();
       for(var quad:data.get(QUADS)){
         var vertices=quad.getVertices().clone();
@@ -752,6 +767,28 @@ public final class RoadTerrainModels {
         for(int component=4;component<=5;component++){double first=Float.intBitsToFloat(source[component]);packed[at+component]=Float.floatToRawIntBits((float)(first+u*(Float.intBitsToFloat(source[8+component])-first)+t*(Float.intBitsToFloat(source[16+component])-first)));}
       }
       out.add(new BakedQuad(packed,face.getTintIndex(),face.getDirection(),face.getSprite(),face.isShade(),face.hasAmbientOcclusion()));
+    }return List.copyOf(out);
+  }
+  static List<BakedQuad> solidQuads(List<BakedQuad> textures,List<List<RoadGeometry.V>> surfaces,double cap){
+    var out=new ArrayList<BakedQuad>();
+    for(var polygon:surfaces){
+      var actual=polygon.stream().map(p->new RoadGeometry.V(p.x(),p.y()*cap,p.z())).toList();
+      var normal=RoadLighting.normal(new RoadSurface.Face(actual,0));
+      var direction=Direction.getNearest((float)normal.x(),(float)normal.y(),(float)normal.z());
+      for(var texture:textures)if(texture.getDirection()==direction){
+        var original=vertices(texture);var a=original.get(0);var b=original.get(1).sub(a);var c=original.get(2).sub(a);
+        double bb=b.dot(b),cc=c.dot(c),bc=b.dot(c),det=bb*cc-bc*bc;if(Math.abs(det)<1e-12)continue;
+        var quads=new ArrayList<List<RoadGeometry.V>>();if(polygon.size()==4)quads.add(polygon);else for(int j=1;j+1<polygon.size();j++)quads.add(List.of(polygon.get(0),polygon.get(j),polygon.get(j+1),polygon.get(j+1)));
+        int packedNormal=((byte)Math.round(normal.x()*127)&255)|(((byte)Math.round(normal.y()*127)&255)<<8)|(((byte)Math.round(normal.z()*127)&255)<<16);
+        for(var quad:quads){var source=texture.getVertices();var packed=source.clone();
+          for(int i=0;i<4;i++){var p=quad.get(i);var next=new RoadGeometry.V(p.x(),p.y()*cap,p.z());int at=i*8;
+            packed[at]=Float.floatToRawIntBits((float)next.x());packed[at+1]=Float.floatToRawIntBits((float)next.y());packed[at+2]=Float.floatToRawIntBits((float)next.z());packed[at+7]=packedNormal;
+            var d=next.sub(a);double u=(d.dot(b)*cc-d.dot(c)*bc)/det,t=(d.dot(c)*bb-d.dot(b)*bc)/det;
+            for(int component=4;component<=5;component++){double first=Float.intBitsToFloat(source[component]);packed[at+component]=Float.floatToRawIntBits((float)(first+u*(Float.intBitsToFloat(source[8+component])-first)+t*(Float.intBitsToFloat(source[16+component])-first)));}
+          }
+          out.add(new BakedQuad(packed,texture.getTintIndex(),direction,texture.getSprite(),texture.isShade(),false));
+        }
+      }
     }return List.copyOf(out);
   }
   private RoadTerrainModels(){}

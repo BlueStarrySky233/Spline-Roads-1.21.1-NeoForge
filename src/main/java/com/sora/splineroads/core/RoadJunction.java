@@ -546,10 +546,15 @@ public final class RoadJunction {
         if(layout.cycleWidth()>.01){
           // The motor/cycle boundary, not the far sidewalk edge, is the EXTRA
           // mouth. Keep this guide in the existing single-owner paint pass.
-          if(LaneRampPaint.auxiliaryAt(main,a,b,side,auxiliary)
-              &&auxiliary.stream().anyMatch(item->item.side()==side
-                  &&LaneRampPaint.guideFits(main,a,b,side,item.ramp())
-                  &&openGuide(main,a,b,side,item.ramp(),rampBoundaries,neighbors))){
+          if(neighbors.stream().anyMatch(ramp->{
+            if(!ramp.settings().style().ramp())return false;
+            if(ramp.settings().options().lanePoints().link()!=null
+                &&!LaneRampPaint.auxiliaryAt(main,a,b,side,auxiliary))return false;
+            var q=RoadQueries.horizontal(ramp,mid.at(layout.outer(side),0));
+            return Math.abs(q.sample().left().dot(mid.left()))>.90
+                &&LaneRampPaint.guideFits(main,a,b,side,ramp)
+                &&openGuide(main,a,b,side,ramp,rampBoundaries,neighbors);
+          })){
             var strokes=new ArrayList<Paint>();stroke(strokes,a.at(RoadProfile.layout(main,a).outer(side),0),b.at(RoadProfile.layout(main,b).outer(side),0),.15);
             for(var paint:strokes)if(cuts.stream().noneMatch(c->RoadSurface.area(RoadSurface.intersect(paint.points(),c))>1e-8))out.add(paint);
           }
@@ -561,7 +566,9 @@ public final class RoadJunction {
         V edge = mid.at(side * mid.halfWidth(), 0);
         for (Mesh ramp : neighbors) {
           if (!ramp.settings().style().ramp() && ramp.settings().options().lanePoints().link()==null) continue;
-          var q = RoadQueries.horizontal(ramp, edge);
+          // A loop may cross this exact XZ above its own auxiliary throat.
+          // Select the coplanar branch, not the closest branch in the map view.
+          var q = RoadQueries.project(ramp, edge);
           // A lane carried away in its entirety is not an auxiliary lane joining
           // the mainline. Keep its normal exposed edge, not an invented merge guide.
           var link=ramp.settings().options().lanePoints().link();
@@ -599,8 +606,8 @@ public final class RoadJunction {
       Map<Mesh,RoadRailJoin> boundaries,List<Mesh> neighbors){
     var la=RoadProfile.layout(main,a);var lb=RoadProfile.layout(main,b);
     boolean motor=la.cycleWidth()>.01;
-    var qa=RoadQueries.horizontal(ramp,a.at(motor?la.outer(side):side*a.halfWidth(),0));
-    var qb=RoadQueries.horizontal(ramp,b.at(motor?lb.outer(side):side*b.halfWidth(),0));
+    var qa=RoadQueries.project(ramp,a.at(motor?la.outer(side):side*a.halfWidth(),0));
+    var qb=RoadQueries.project(ramp,b.at(motor?lb.outer(side):side*b.halfWidth(),0));
     var ra=qa.sample();var rb=qb.sample();int inside=ra.left().dot(a.center().sub(ra.center()))<0?-1:1;
     double ia=RoadRailJoin.inset(ramp,ra,inside),ib=RoadRailJoin.inset(ramp,rb,inside);
     V first=ra.at(inside*(ra.halfWidth()-ia),0),last=rb.at(inside*(rb.halfWidth()-ib),0);
@@ -783,7 +790,8 @@ public final class RoadJunction {
     int toward = at.left().dot(hs.center().sub(at.center())) > 0 ? 1 : -1;
     int outside = hs.left().dot(at.center().sub(hs.center())) >= 0 ? 1 : -1;
     V rampEdge = at.at(ramp.settings().style().connectorRamp()?RoadSurface.edgeOffset(ramp,at,-toward):-toward*(at.halfWidth()-.3),0);
-    V mainEdge = hs.at(outside * (hs.halfWidth() - .3), 0);
+    var mainLayout=RoadProfile.layout(host,hs);
+    V mainEdge = hs.at(mainLayout.cycleWidth()>.01?mainLayout.outer(outside):outside * (hs.halfWidth() - .3), 0);
     // Follow the exposed boundary of the paved union; a narrow ramp footprint may still
     // lie inside the main shoulder, where its own edge would draw a second floating line.
     return rampEdge.sub(mainEdge).dot(hs.left()) * outside > 0 ? rampEdge : mainEdge;
@@ -897,6 +905,14 @@ public final class RoadJunction {
       }
     }
     return List.copyOf(out);
+  }
+
+  /** Narrow generated ordinary-road ports widen into the host's shoulder. */
+  public static boolean ordinaryAuxiliary(Mesh ramp,Mesh host,boolean first){
+    if(ramp==null||host==null||RoadProfile.catalog(host.settings()).type()!=RoadProfile.Type.ORDINARY
+        ||ramp.settings().options().lanePoints().link()!=null)return false;
+    var end=first?ramp.first():ramp.last();
+    return end.halfWidth()<=.5&&taperClosure(ramp,host,first)&&ForkSignPlacement.onPath(host,end.center(),.35);
   }
 
   /** Legacy interchange auxiliary tapers need the same union boundary as authored lane links. */
@@ -1014,7 +1030,7 @@ public final class RoadJunction {
   private static V guideEdge(Route route, Sample at, Sample other) {
     var layout = RoadProfile.layout(route.mesh, at);
     int side = at.left().dot(other.center().sub(at.center())) >= 0 ? 1 : -1;
-    if (layout.catalog().type() == RoadProfile.Type.HIGHWAY)
+    if (layout.catalog().type() == RoadProfile.Type.HIGHWAY || layout.cycleWidth()>.01)
       return at.at(layout.outer(side), 0);
     return innerEdge(route, at, other);
   }

@@ -21,7 +21,7 @@ public final class LaneClosureLandscape {
       for(double across:new double[]{-.35,0,.35}){
         V p=lane.position().add(at.left().mul(across*center.width()));
         double top=ground.top(p.x(),p.z(),p.y());
-        if(!Double.isFinite(top)||p.y()-top>threshold)unsupported++;
+        if(!Double.isFinite(top)||p.y()-top>threshold+1e-6)unsupported++;
       }
     }
     // A one-block construction spine or a missing center block cannot classify the
@@ -34,34 +34,38 @@ public final class LaneClosureLandscape {
     if(mesh.settings().structure()==Structure.TUNNEL)return List.of();
     var raw=LaneSections.reference(mesh);var result=new ArrayList<Part>();
     var intervals=closedIntervals(mesh,ground);
+    var plantable=mesh.settings().options().lanePoints().cuts().stream().filter(c->!c.underpass()&&ground.closedLanePlanting(c.connection())).toList();
     var eligible=new ArrayList<Interval>();
     for(var cut:intervals){
       var lane=List.of(cut.lane());double start=Double.NaN;
       for(double a=cut.begin();a<cut.end()-1e-7;a+=1){
         double b=Math.min(a+1,cut.end());
-        boolean clear=!raised(mesh,cut.lane(),(a+b)/2,ground)&&bed(raw,lane,a,b,1,1).stream().noneMatch(ground::blocked);
+        double station=(a+b)/2;
+        boolean clear=plantable.stream().anyMatch(c->c.lane()==cut.lane()&&station>=Math.min(c.begin(),c.end())&&station<Math.max(c.begin(),c.end()))
+            &&!raised(mesh,cut.lane(),station,ground)&&bed(raw,lane,a,b,1,1).stream().noneMatch(ground::blocked);
         if(clear&&Double.isNaN(start))start=a;
         if((!clear||b>=cut.end())&&Double.isFinite(start)){
           double end=clear?b:a;
-          if(end-start>=MIN_GREEN_LENGTH)eligible.add(new Interval(cut.lane(),start,end));
+          double minimum=elevatedAccess(mesh,cut.lane(),(start+end)/2)?1:MIN_GREEN_LENGTH;
+          if(end-start>=minimum)eligible.add(new Interval(cut.lane(),start,end));
           start=Double.NaN;
         }
       }
     }
     var planted=new ArrayList<Interval>();
-    for(var band:bands(raw,eligible))plant(raw,band,ground,result,planted);
+    for(var band:bands(raw,eligible))plant(mesh,raw,band,ground,result,planted);
     for(var band:bands(raw,intervals)){
       for(double a=band.from();a<band.to()-1e-7;a+=1){
         double b=Math.min(a+1,band.to()),station=(a+b)/2;
         var onGround=band.slots().stream().filter(slot->!raised(mesh,slot,station,ground)).toList();
         for(var slots:adjacent(raw,onGround,station)){
           boolean green=planted.stream().anyMatch(i->slots.contains(i.lane())&&station>=i.begin()&&station<i.end());
-          var first=cross(raw,slots,a);var last=cross(raw,slots,b);
+          var first=pavingCross(raw,slots,a);var last=pavingCross(raw,slots,b);
           double depth=Math.max(.5,raw.settings().thickness()+.125);
           var pads=new ArrayList<Part>();
           RoadStructures.plantingLayer(pads,first.center().add(new V(0,-depth,0)),last.center().add(new V(0,-depth,0)),
               first.left(),last.left(),first.width(),last.width(),depth+(green?.02:0),Material.CONCRETE,green?"":"sr:closed_lane_pavement");
-          for(var pad:pads)addUnblocked(result,pad,ground,0);
+          for(var pad:pads)for(var piece:ground.pavingSpans(pad))addUnblocked(result,piece,ground,0);
         }
       }
     }
@@ -69,6 +73,15 @@ public final class LaneClosureLandscape {
   }
   private record Band(List<Integer> slots,double from,double to){}
   private record Cross(V center,V left,double width){}
+  private static Cross pavingCross(Mesh raw,List<Integer> slots,double station){
+    var at=RoadStructures.sample(raw,station);var lane=cross(raw,slots,station);var layout=RoadProfile.layout(raw,at);
+    double center=lane.center().sub(at.center()).dot(at.left()),lo=center-lane.width()/2,hi=center+lane.width()/2;
+    // LaneDeck opens the redundant outside shoulder along an outer closed slot.
+    // Its ground infill must reach that same edge or a strip of terrain remains.
+    if(lo<=layout.motorMin()+1e-6&&(layout.cycleWidth()<.01||!layout.catalog().twoWay()&&layout.outside()>0))lo=Math.min(lo,-at.halfWidth());
+    if(hi>=layout.motorMax()-1e-6&&(layout.cycleWidth()<.01||!layout.catalog().twoWay()&&layout.outside()<0))hi=Math.max(hi,at.halfWidth());
+    return new Cross(at.at((lo+hi)/2,0),at.left(),hi-lo);
+  }
   private static Cross cross(Mesh raw,List<Integer> slots,double station){
     var at=RoadStructures.sample(raw,station);
     double lo=Double.POSITIVE_INFINITY,hi=Double.NEGATIVE_INFINITY;
@@ -107,24 +120,35 @@ public final class LaneClosureLandscape {
     }
     return result;
   }
-  private static void plant(Mesh raw,Band band,Ground ground,List<Part> out,List<Interval> planted){
+  private static void plant(Mesh mesh,Mesh raw,Band band,Ground ground,List<Part> out,List<Interval> planted){
     double from=band.from(),to=band.to();
     if(to-from<=.4)return;
+    boolean continuesBefore=from==raw.first().distance()&&band.slots().stream().allMatch(slot->elevatedAccess(mesh,slot,from-1e-7));
+    boolean continuesAfter=to==raw.last().distance()&&band.slots().stream().allMatch(slot->elevatedAccess(mesh,slot,to+1e-7));
+    double begin=continuesBefore?from:from+.2,end=continuesAfter?to:to-.2;
+    double fadeFrom=continuesBefore?from-2:from,fadeTo=continuesAfter?to+2:to;
     var parts=new ArrayList<Part>();
-    for(double a=from+.2;a<to-.2-1e-7;a+=1){
-      double b=Math.min(to-.2,a+1);
-      parts.addAll(bed(raw,band.slots(),a,b,taper(a,from,to),taper(b,from,to)));
+    for(double a=begin;a<end-1e-7;a+=1){
+      double b=Math.min(end,a+1);
+      parts.addAll(bed(raw,band.slots(),a,b,taper(a,fadeFrom,fadeTo),taper(b,fadeFrom,fadeTo)));
     }
-    for(double d:new double[]{from+.1,to-.1}){
-      var section=cross(raw,band.slots(),d);double depth=Math.max(.5,raw.settings().thickness()+.125);
-      var center=section.center().add(new V(0,-depth,0));var edge=section.left().mul(Math.max(.08,(section.width()-.12)*taper(d<from+1?from+.2:to-.2,from,to)/2));
+    for(boolean first:new boolean[]{true,false}){
+      if(first?continuesBefore:continuesAfter)continue;
+      var section=cross(raw,band.slots(),first?from+.1:to-.1);
+      double depth=Math.max(.5,raw.settings().thickness()+.125);
+      var center=section.center().add(new V(0,-depth,0));
+      var edge=section.left().mul(Math.max(.08,(section.width()-.12)*taper(first?begin:end,fadeFrom,fadeTo)/2));
       parts.add(new Part(center.sub(edge),center.add(edge),.2,depth+.35,false,Material.CONCRETE));
     }
     if(parts.stream().noneMatch(ground::blocked)){
       out.addAll(parts);for(int slot:band.slots())planted.add(new Interval(slot,from,to));
     }else if(band.slots().size()>1){
-      for(int slot:band.slots())plant(raw,new Band(List.of(slot),from,to),ground,out,planted);
+      for(int slot:band.slots())plant(mesh,raw,new Band(List.of(slot),from,to),ground,out,planted);
     }
+  }
+  private static boolean elevatedAccess(Mesh mesh,int slot,double station){
+    return mesh.settings().options().lanePoints().access().stream().anyMatch(reservation->
+        reservation.cuts().stream().anyMatch(cut->cut.lane()==slot&&cut.removed(station)>.999));
   }
   private static double taper(double d,double from,double to){return .2+.8*Settings.smooth(Math.min(1,Math.min(d-from,to-d)/2));}
   private static List<Part> bed(Mesh raw,List<Integer> slots,double a,double b,double wa,double wb){
@@ -138,7 +162,7 @@ public final class LaneClosureLandscape {
   private record Interval(int lane,double begin,double end){}
   private static List<Interval> closedIntervals(Mesh mesh,Ground ground){
     var raw=LaneSections.reference(mesh);var intervals=new ArrayList<Interval>();
-    for(var cut:mesh.settings().options().lanePoints().cuts())if(cut.temporary()&&cut.rectangular()&&!cut.underpass()&&!connectorAddition(mesh,cut)&&ground.closedLanePlanting(cut.connection())){
+    for(var cut:mesh.settings().options().lanePoints().cuts())if(cut.temporary()&&cut.rectangular()&&!connectorAddition(mesh,cut)){
       double a=Math.max(raw.first().distance(),Math.min(cut.begin(),cut.end()));
       double b=Math.min(raw.last().distance(),Math.max(cut.begin(),cut.end()));
       if(b>a+1e-7)intervals.add(new Interval(cut.lane(),a,b));

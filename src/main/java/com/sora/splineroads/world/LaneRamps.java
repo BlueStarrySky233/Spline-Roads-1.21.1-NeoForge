@@ -158,7 +158,7 @@ public final class LaneRamps {
       var to=link.to().road()==null?null:resolvedArrival(context,link,id);
       if(LaneRampAlignment.axis(candidate,true).distance(from.position())<1e-5
           &&LaneRampAlignment.axis(candidate,false).distance(to==null?link.junctionMouth():to.position())<1e-5){
-        if(CURRENT.get()!=null&&CURRENT.get().retainProfile){
+        if(CURRENT.get()!=null&&CURRENT.get().retainProfile||link.options().elevation()==LanePoints.Elevation.AUTO&&!monotone(candidate)){
           // Growing a host can expose a new clearance constraint under an
           // otherwise valid ramp. Refit this horizontal route before searching
           // hundreds of different landing stations and turn families again.
@@ -496,9 +496,9 @@ public final class LaneRamps {
       else {var points=new ArrayList<Sample>();for(var at:host.samples()){
         var lane=(first?link.options().sourceExtra():link.options().targetExtra())?LaneRampApproach.outerLane(host,at.distance(),leg.slot()):LanePoints.group(host,at.distance(),leg.slot(),link.options().lanes());
         double center=lane.position().sub(at.center()).dot(at.left()),low=center-lane.width()/2,high=center+lane.width()/2;
-        // A highway's outside emergency shoulder is part of the joining surface.
+        // The outside shoulder is part of an open BRANCH/FLOW joining surface.
         // Do not start climbing/descending while the ramp still crosses it.
-        if(RoadProfile.highway(host.settings().style())){var layout=RoadProfile.layout(host,at);
+        if(RoadProfile.highway(host.settings().style())||(first?link.options().departure()==LanePoints.Departure.BRANCH:link.options().arrival()==LanePoints.Arrival.FLOW)){var layout=RoadProfile.layout(host,at);
           if(Math.abs(low-layout.motorMin())<.01)low=-at.halfWidth();
           if(Math.abs(high-layout.motorMax())<.01)high=at.halfWidth();
         }
@@ -1091,7 +1091,9 @@ public final class LaneRamps {
     if(b==null||LaneTopology.metadata(b.record).link()==null)throw new IllegalArgumentException("所选匝道已不存在");
     if(player!=null)RoadData.requireOwner(player,b.record.owner());
     if(t.getInt("Signature")!=b.record.header().hashCode())throw new IllegalArgumentException("道路已改变，请重新打开编辑器");
-    var next=reconfigure(data,b.record,RoadRecord.readSettings(t.getCompound("Settings")),LaneTopology.records(data));
+    var current=RoadRecord.writeSettings(b.record.settings());
+    var settings=com.sora.splineroads.net.RoadDraft.reconcileSettings(com.sora.splineroads.net.RoadDraft.editableSettings(current),t.getCompound("Settings"),current);
+    var next=reconfigure(data,b.record,RoadRecord.readSettings(settings),LaneTopology.records(data));
     build(data,level,player,next);return "匝道路面与附属设置已保存，车道点引用保留";
   }
   private record AssemblyRequest(Set<BlockPos> endpoints,List<RoadData.NodeMove> moves){}

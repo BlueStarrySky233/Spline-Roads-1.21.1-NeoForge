@@ -6,8 +6,8 @@ import java.util.*;
 
 /** Fit the entire tactile ribbon to the visible, sloping sidewalk surface. */
 public final class TactileSurface {
-  private final Map<Long,List<Part>> cells=new HashMap<>();
-  private final Map<Long,List<Part>> neighborhoods=new HashMap<>();
+  private final Map<Long,List<Part>> cells=new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+  private final Map<Long,List<Part>> neighborhoods=new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
   private final Map<Part,List<V>> bases=new IdentityHashMap<>();
   private final Map<Part,Double> tops=new IdentityHashMap<>();
   private final Map<V,Double> grades=new HashMap<>();
@@ -95,5 +95,13 @@ public final class TactileSurface {
       out.add(new Part(a,b,p.width(),p.height(),false,p.material(),q.get(0).sub(a),q.get(3).sub(b),p.model()));
     }
     return List.copyOf(out);
+  }
+  /** Final walls belong to another road too; texture depth ordering cannot hide a physical overlap. */
+  public static List<Part> outsideWalls(List<Part> parts,List<Part> surroundings){
+    var walls=surroundings.stream().filter(p->p.material()==Material.TUNNEL).toList();
+    if(walls.isEmpty()||parts.stream().noneMatch(p->p.material()==Material.TACTILE))return parts;
+    var cutter=RoadShellOpening.solids(walls);var out=new ArrayList<Part>();
+    for(var p:parts)if(p.material()==Material.TACTILE)out.addAll(cutter.cut(p));else out.add(p);
+    return out.equals(parts)?parts:List.copyOf(out);
   }
 }

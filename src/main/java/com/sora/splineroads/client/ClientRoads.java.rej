@@ -1,0 +1,9 @@
+diff a/src/main/java/com/sora/splineroads/client/ClientRoads.java b/src/main/java/com/sora/splineroads/client/ClientRoads.java	(rejected hunks)
+@@ -173,6 +173,7 @@ public final class ClientRoads {
+       e.enqueueWork(
+           () -> {
+             RoadBlocks.clientIndex = l -> INDEX;
++            XaeroRoadMap.setup();
+             RoadTool.openClient = ClientRoads::open;RoadSplitTool.activateClient=RoadSplitterClient::activate;
+           });
+     }

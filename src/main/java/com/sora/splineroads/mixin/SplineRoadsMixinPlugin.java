@@ -13,12 +13,23 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  */
 public final class SplineRoadsMixinPlugin implements IMixinConfigPlugin {
   private static final boolean MTR = isMtrPresent();
+  private static final boolean XAERO = isXaeroPresent();
 
   static {
     // One line per launch tells whether the railway hooks are live; without it a missing MTR
     // and a broken hook look identical from the outside.
     System.getLogger("SplineRoads").log(System.Logger.Level.INFO,
-        "[SR] MTR railway mixins " + (MTR ? "enabled" : "disabled (MTR absent)"));
+        "[SR] MTR railway mixins " + (MTR ? "enabled" : "disabled (MTR absent)")
+            + "; Xaero map mixins " + (XAERO ? "enabled" : "disabled (Xaero absent)"));
+  }
+
+  private static boolean isXaeroPresent() {
+    try {
+      var mods = LoadingModList.get();
+      return mods.getModFileById("xaeroworldmap") != null || mods.getModFileById("xaerominimap") != null;
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
   }
 
   private static boolean isMtrPresent() {
@@ -39,6 +50,7 @@ public final class SplineRoadsMixinPlugin implements IMixinConfigPlugin {
 
   @Override
   public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+    if (mixinClassName.contains("Xaero")) return XAERO;
     return MTR;
   }
 

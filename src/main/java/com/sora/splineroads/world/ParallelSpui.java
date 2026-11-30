@@ -13,6 +13,20 @@ public final class ParallelSpui {
   private static final String KEY="ParallelJunction";
   public static boolean present(CompoundTag t){return t.contains(KEY);}
   public static boolean active(CompoundTag t){return present(t)&&Interchanges.read(t.getCompound("Options")).preset()==InterchangePlanner.Preset.SPUI;}
+  /** The active interchange whose saved centre is nearest to the clicked position. */
+  static UUID groupAt(RoadData data,RoadRecord road,V hit){
+    UUID best=null;double distance=Double.POSITIVE_INFINITY;
+    for(var entry:data.interchanges.entrySet()){
+      var saved=entry.getValue();if(!active(saved))continue;var context=saved.getCompound(KEY);
+      boolean member=road.id().equals(context.getUUID("Upper"))||java.util.Objects.equals(road.assembly(),context.getUUID("Center"));
+      for(net.minecraft.nbt.Tag lower:context.getList("Lower",net.minecraft.nbt.Tag.TAG_STRING))member|=road.id().toString().equals(lower.getAsString());
+      if(!member)continue;
+      var center=data.junctions.get(context.getUUID("Center"));if(center==null||!center.contains("Spec"))continue;
+      double next=JunctionCodec.read(center.getCompound("Spec")).center().sub(hit).horizontalLength();
+      if(next<distance){distance=next;best=entry.getKey();}
+    }
+    return best;
+  }
   public static int ordinal(int lanes,int rampLanes){
     if(lanes<(rampLanes==2?3:2))throw new IllegalArgumentException("下层每方向至少需要 "+(rampLanes==2?3:2)+" 条车道才能生成"+(rampLanes==2?"双":"单")+"车道匝道");
     // slot() numbers from the median; the requested rule numbers from outside.

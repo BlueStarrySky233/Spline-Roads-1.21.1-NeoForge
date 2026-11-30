@@ -1,0 +1,38 @@
+diff a/src/main/java/com/sora/splineroads/client/RoadTerrainModels.java b/src/main/java/com/sora/splineroads/client/RoadTerrainModels.java	(rejected hunks)
+@@ -599,7 +600,6 @@ public final class RoadTerrainModels {
+       var fill=input.get(com.sora.splineroads.world.RoadFillEntity.MATERIAL);
+       if(fill!=null){int visible=0;for(var direction:Direction.values()){var adjacent=pos.relative(direction);if(!level.getBlockState(adjacent).isSolidRender(level,adjacent))visible|=1<<direction.ordinal();}input=input.derive().with(RoadAsphaltModel.POSITION,pos.immutable()).with(FILL_FACES,visible).build();}
+       ModelData data=RoadTerrainHandoff.model(pos);
+-      if(data==null)return withoutRoads(input);
+       // A sloping deck lies inside a sealed collision cell. Vanilla's inset
+       // face lighting samples that cell's darkness, although the actual road
+       // surface is exposed above it. Supply the exterior light, retaining real
+@@ -634,7 +648,7 @@ public final class RoadTerrainModels {
+     @Override public List<BakedQuad> getQuads(BlockState state,Direction side,RandomSource random,ModelData data,RenderType layer) {
+       List<BakedQuad> base=originalVisible?super.getQuads(state,side,random,data,layer):List.of();
+       var material=data.get(com.sora.splineroads.world.RoadFillEntity.MATERIAL);var cap=data.get(com.sora.splineroads.world.RoadFillEntity.CAP);
+-      if(material!=null&&cap!=null){
++      if(material!=null&&cap!=null&&data.get(LIT_FILL)==null){
+         // The retained material is a delegate, not another terrain carrier.
+         // Passing this infill's ModelData into its wrapper would recurse.
+         var model=markerModel(Minecraft.getInstance().getBlockRenderer().getBlockModel(material));
+@@ -645,15 +659,17 @@ public final class RoadTerrainModels {
+         base=layer==null||model.getRenderTypes(material,layerRandom,materialData).contains(layer)?capQuads(model.getQuads(material,side,random,materialData,layer),cap):List.of();
+         var edge=data.get(com.sora.splineroads.world.RoadFillEntity.EDGE);
+         var outline=data.get(com.sora.splineroads.world.RoadFillEntity.OUTLINE);
+-        if(edge!=null&&!edge.isEmpty()||outline!=null&&!outline.isEmpty()){
++        if(Boolean.TRUE.equals(data.get(com.sora.splineroads.world.RoadFillEntity.CUTOUT))||edge!=null&&!edge.isEmpty()||outline!=null&&!outline.isEmpty()){
+           base=List.of();
+           if(side==null&&(layer==null||model.getRenderTypes(material,RandomSource.create(material.getSeed(pos==null?BlockPos.ZERO:pos)),materialData).contains(layer))){
+             var faces=new ArrayList<BakedQuad>(model.getQuads(material,null,random,materialData,layer));
+             for(var direction:Direction.values())faces.addAll(model.getQuads(material,direction,random,materialData,layer));
+-            base=outline!=null&&!outline.isEmpty()?outlineQuads(faces,outline,cap,data.get(FILL_FACES)==null?63:data.get(FILL_FACES)):edgeQuads(faces,edge,cap);
++            var surfaces=data.get(com.sora.splineroads.world.RoadFillEntity.SURFACES);
++            base=surfaces!=null&&!surfaces.isEmpty()?solidQuads(faces,surfaces,cap):outline!=null&&!outline.isEmpty()?outlineQuads(faces,outline,cap,data.get(FILL_FACES)==null?63:data.get(FILL_FACES)):edgeQuads(faces,edge,cap);
+           }
+         }
+       }
++      if(data.get(LIT_FILL)!=null)base=side==null&&(layer==null||layer==RenderType.solid())?data.get(LIT_FILL):List.of();
+       var roads=data.get(QUADS);
+       base=exposedFill(base,data);
+       if(side!=null||(layer!=null&&layer!=RenderType.solid())||roads==null||roads.isEmpty())return base;

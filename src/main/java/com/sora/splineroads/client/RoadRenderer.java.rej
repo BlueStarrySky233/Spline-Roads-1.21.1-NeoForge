@@ -1,0 +1,88 @@
+diff a/src/main/java/com/sora/splineroads/client/RoadRenderer.java b/src/main/java/com/sora/splineroads/client/RoadRenderer.java	(rejected hunks)
+@@ -934,9 +935,8 @@ public final class RoadRenderer {
+     boolean unchanged=savedPreview(ClientRoads.preview);
+     boolean furniture=!unchanged&&!deleting&&ClientRoads.nodePreviews.size()<3&&ClientRoads.preview.settings().style()!=Style.TOLL
+         &&RoadProfile.modern(ClientRoads.preview.settings().style());
+-    boolean furnitureChanged=furniture&&(furniturePreview!=ClientRoads.preview
+-        ||furnitureRevision!=ClientRoads.INDEX.revision()||furnitureContextRevision!=previewContextRevision
+-        ||(furnitureGround==null||!furnitureGround.current(Minecraft.getInstance().level)));
++    if(furniture)previewFurniture(ClientRoads.preview);
++    boolean furnitureChanged=furniture&&ghostFurnitureFaces!=furnitureFaces;
+     if (ghostMesh != ClientRoads.preview || ghostRoads != ClientRoads.nodePreviews
+         || ghostFaces != JunctionScreen.previewFaces || ghostDelete != deleting || ghostJunction != junction
+         || ghostConflict != ClientRoads.conflictPreview || furnitureChanged) {
+@@ -955,6 +955,7 @@ public final class RoadRenderer {
+       ghostMesh = ClientRoads.preview; ghostRoads = ClientRoads.nodePreviews;
+       ghostFaces = JunctionScreen.previewFaces; ghostDelete = deleting; ghostJunction = junction;
+       ghostConflict=ClientRoads.conflictPreview;
++      ghostFurnitureFaces=furnitureFaces;
+     }
+     var type=ClientRoads.conflictPreview?CONFLICT:GHOST;
+     type.setupRenderState();
+@@ -1278,7 +1279,9 @@ public final class RoadRenderer {
+         // relighting briefly, then restore full progress for an older upload.
+         if(pendingUpload.lightingOnly&&pendingUpload.section.revision==pendingUpload.revision
+             &&now-pendingUpload.started<150_000_000L)budget=Math.min(budget,300_000L);
+-        uploads=pendingUpload.step(now+budget);
++        V eye=cameraPosition;
++        try { uploads=pendingUpload.step(now+budget); }
++        finally { cameraPosition=eye; }
+         if(before==packedFaces&&uploads==0&&!pendingUpload.complete)uploadZeroFrames++;
+         if(pendingUpload.complete)pendingUpload=null;}
+       catch(RuntimeException failure){pendingUpload.cancel();pendingUpload=null;ClientRoads.error="道路网格上传失败："+failure.getMessage();}
+@@ -1437,6 +1440,11 @@ public final class RoadRenderer {
+ 
+   static String uploadMetrics(){var p=pendingUpload;long lightBytes=0;for(var map:List.of(regions,dormant))for(var section:map.values())lightBytes+=section.lightReads.bytes()+section.surfaceReads.bytes()+section.detailReads.bytes();return "upload frames="+uploadFrames+" zero="+uploadZeroFrames+" cancel="+uploadCancels+" packed="+packedFaces+" pavementReuse="+pavementReuse+" detailReuse="+detailReuse+" lightChecks="+lightReadChecks+" lightPositions="+lightReadPositions+" lightUnchanged="+lightReadUnchanged+" lightHashes="+lightHashes+" lightBytes="+lightBytes+" candidateChecks="+buildCandidateChecks+" "+RoadUploadBudget.metrics()+(p==null?" idle":" pendingMs="+((System.nanoTime()-p.started)/1000000)+" batch="+p.batchIndex+" face="+p.faceIndex);}
+   private static Mesh furniturePreview;
++  private record FurnitureResult(List<RoadSurface.Face> faces,RoadPreviewGround.Sources ground,String failure,boolean blocking){}
++  private static final LatestPlanningTask<FurnitureResult> furnitureTask=new LatestPlanningTask<>("SR-furniture-preview");
++  private static RoadPreviewSnapshot furnitureSnapshot;
++  private static boolean furnitureRunning;
++  private static long furnitureGeneration;
+   private static final Map<Mesh,com.sora.splineroads.world.RoadRecord> previewRecords=new IdentityHashMap<>();
+   private static long previewContextRevision,furnitureContextRevision=Long.MIN_VALUE;
+   /** Publish the editor's resolved candidates in one step. A split fragment's
+@@ -1517,26 +1542,28 @@ public final class RoadRenderer {
+             draft.hasUUID("Id") ? draft.getUUID("Id") : new UUID(0, 0), new UUID(0, 0),
+             BlockPos.of(draft.getLong("A")), BlockPos.of(draft.getLong("B")), start, end, mesh.settings());
+         record = record.furniturePhase(com.sora.splineroads.world.FurnitureSpacing.resolve(
+-            record, mesh, ClientRoads.INDEX.roads.values()));
++            record, mesh, roads));
+         phase = com.sora.splineroads.world.FurnitureSpacing.onMesh(record, mesh);
+       }
+-      var parts =
+-          com.sora.splineroads.core.RoadStructures.plan(
+-              mesh,
+-              ground, phase);
++      var resolved=RoadStreetscape.resolve(mesh,ground);
++      var parts=RoadAutoTunnels.enclose(resolved,ground,RoadStructures.plan(resolved,ground,phase));
++      parts=RoadRailSlabClipping.clip(parts,roads.stream().filter(r->!r.record.id().equals(selected)&&com.sora.splineroads.world.RoadIndex.overlapXZ(resolved,r.mesh,3)).map(r->r.mesh).toList());
++      var walls=new ArrayList<>(parts);roads.stream().filter(r->!r.record.id().equals(selected)&&com.sora.splineroads.world.RoadIndex.overlapXZ(resolved,r.mesh,12)).forEach(r->walls.addAll(r.record.structures()));
++      parts=TactileSurface.outsideWalls(parts,walls);
+       List<RoadSurface.Face> faces = new ArrayList<>();
+-      for (var part : RoadSignVisibility.parts(mesh,parts)) faces.addAll(part.faces());
+-      return furnitureFaces = List.copyOf(faces);
++      for (var part : RoadSignVisibility.parts(resolved,parts)){RoadPlanningBudget.check();if(snapshot.visible(part))faces.addAll(part.faces());}
++      return new FurnitureResult(List.copyOf(faces),ground.sources(),"",false);
+     } catch (IllegalArgumentException e) {
+-      furnitureFaces = List.of();
+-      furnitureFailure = ground.incomplete()?"正在等待桥墩基础附近地形加载…":"设施预览无效：" + e.getMessage();
+-      return furnitureFaces;
+-    } finally {
+-      // Keep actual column results across equal terrain reloads and same-key
+-      // replans, without retaining nearby meshes or strong chunk references.
+-      furnitureGround = ground.sources();
+-      previewFurnitureStatus(mesh);
++      return new FurnitureResult(List.of(),ground.sources(),ground.incomplete()?"附近地形尚未加载，设施将在建造时完整校验":"设施预览无效："+e.getMessage(),!ground.incomplete());
+     }
++    },(result,failure)->Minecraft.getInstance().execute(()->{
++      if(generation!=furnitureGeneration||Minecraft.getInstance().level!=level)return;
++      furnitureRunning=false;
++      if(failure==null){furnitureFaces=result.faces();furnitureGround=result.ground();furnitureFailure=result.failure();furnitureBlocking=result.blocking();}
++      else {furnitureFaces=List.of();furnitureFailure="设施预览失败："+failure.getMessage();furnitureBlocking=true;}
++      previewFurnitureStatus(mesh);
++    }));
++    previewFurnitureStatus(mesh);return furnitureFaces;
+   }
+ 
+   /** Shared final GPU submission. Solid undersides retain their authored outward winding. */

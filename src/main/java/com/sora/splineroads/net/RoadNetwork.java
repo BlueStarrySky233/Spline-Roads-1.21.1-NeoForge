@@ -146,7 +146,7 @@ public final class RoadNetwork {
       var header=t.copy();header.remove("ConflictRoads");send(player,header);
       var preview=t.copy();preview.putString("Type","resultPreview");send(player,preview);return;
     }
-    boolean control=Set.of("open","result","delete","batchBarrier","syncReset","cancelTransfer").contains(t.getString("Type"))
+    boolean control=Set.of("open","result","buildPending","delete","batchBarrier","syncReset","cancelTransfer").contains(t.getString("Type"))
         &&!com.sora.splineroads.client.RoadPreviewData.queued(t);
     for (var fragment : RoadWire.split(t))
       if(control)PacketDistributor.sendToPlayer(player,new ControlMessage(fragment));
@@ -423,6 +423,7 @@ public final class RoadNetwork {
   public static void stop(){RoadRecord.clearMeshCaches();com.sora.splineroads.core.RoadClearance.clearPreparedCache();RoadPlanningJobs.stop();LaneRamps.clearPreviewSnapshots();TollTool.clearPreviews();WATCHING.clear();PACKETS.clear();LAST_ACTION.clear();LAST_PREVIEW.clear();playerCursor=levelCursor=0;}
 
   public static void broadcastRoad(ServerLevel level, RoadRecord r) {
+    if(RoadBuildJobs.worker())return;
     var built = RoadData.get(level).index.roads.get(r.id());
     if (built == null) return;
     for(ServerPlayer player:level.players())changedRoad(player,built);
@@ -441,7 +442,7 @@ public final class RoadNetwork {
     var ids=new net.minecraft.nbt.ListTag();for(UUID id:replaced){var t=new CompoundTag();t.putUUID("Id",id);ids.add(t);}packet.put("Replaced",ids);
     var list=new net.minecraft.nbt.ListTag();var signs=new net.minecraft.nbt.ListTag();var data=RoadData.get(level);
     for(var road:roads){list.add(road.save());signs.add(data.smartSigns.packet(level,road.id()));}packet.put("Roads",list);packet.put("SignPackets",signs);packet.putLong("NodePos",node.asLong());
-    if(level.getBlockEntity(node) instanceof NodeEntity marker)packet.put("Node",marker.getUpdateTag(level.registryAccess()));return packet;
+    if(RoadBuildJobs.node(level,node) instanceof NodeEntity marker)packet.put("Node",marker.getUpdateTag(level.registryAccess()));return packet;
   }
   public record PreparedBatch(CompoundTag packet,List<RoadWire.Fragment> fragments){}
   public static PreparedBatch prepareBatch(ServerLevel level,List<RoadRecord> roads,Set<UUID> replaced,BlockPos node){var packet=batchPacket(level,roads,replaced,node);return new PreparedBatch(packet,RoadWire.split(packet));}
@@ -474,6 +475,7 @@ public final class RoadNetwork {
     state.batch=new BatchTransfer(ids,records,signs,node,packet,prepared!=null&&old==null?RoadWire.reidentify(prepared.fragments()):null,generations,historyBytes);
   }
   public static void broadcastBatch(ServerLevel level,List<RoadRecord> roads,Set<UUID> replaced,PreparedBatch prepared){
+    if(RoadBuildJobs.worker())return;
     var data=RoadData.get(level);var ids=new LinkedHashSet<>(replaced);for(var road:roads)ids.add(road.id());
     for(var player:level.players()){
       var state=watching(player);boolean relevant=ids.stream().anyMatch(id->state.sent.containsKey(id)||state.pending.containsKey(id)||state.batch!=null&&state.batch.ids.contains(id))||roads.stream().anyMatch(r->{var built=data.index.roads.get(r.id());return built!=null&&!Collections.disjoint(built.chunks,state.chunks);});
@@ -524,6 +526,7 @@ public final class RoadNetwork {
     var packet=new CompoundTag();packet.putString("Type","delete");packet.putUUID("Id",id);packet.putString("Dimension",state.dimension);send(player,packet);
   }
   public static void broadcastDelete(ServerLevel level, UUID id) {
+    if(RoadBuildJobs.worker())return;
     for (ServerPlayer player:level.players())forget(player,watching(player),id);
   }
 
@@ -575,6 +578,8 @@ public final class RoadNetwork {
     for(UUID id:ids){var built=index.roads.get(id);if(built!=null)road(player,built.record);}
   }
   private static void act(ServerPlayer player, CompoundTag t) {
+    var action=t.getString("Action");
+    if(RoadBuildJobs.busy(player.serverLevel())&&(action.startsWith("manual")||action.startsWith("railbed")||action.equals("splitCommit"))){result(player,false,"已有道路正在计算或保存，请等待完成",t);return;}
     if(t.getString("Action").startsWith("manual")){try{String message=ManualPlanner.action(player,t);if(!message.isEmpty())result(player,true,message,t);}catch(RuntimeException failure){if(!(failure instanceof IllegalArgumentException))org.apache.logging.log4j.LogManager.getLogger("SplineRoads/planner").error("Map action failed",failure);result(player,false,failure.getMessage()==null?"地图操作失败":failure.getMessage(),t);}return;}
     if(t.getString("Action").startsWith("street"))return; // Retired planner packets cannot resume saved tasks.
     if(t.getString("Action").startsWith("railbed")){RailbedTool.action(player,t);return;}
@@ -607,6 +612,7 @@ public final class RoadNetwork {
     try {
       result(player, true, perform(player, t),t);
     } catch (RuntimeException e) {
+      if(e instanceof RoadBuildJobs.Pending)return;
       logCrossingFailure(t.getString("Action"),e);
       if(!(e instanceof IllegalArgumentException))org.apache.logging.log4j.LogManager.getLogger("SplineRoads/build").error("Road action failed: "+t.getString("Action"),e);
       result(player, false, (e instanceof IllegalArgumentException||e instanceof com.sora.splineroads.core.RoadPlanningBudget.Aborted)?(e.getMessage()==null?"道路参数无效":e.getMessage()):"建造异常已结束等待："+e.getClass().getSimpleName()+(e.getMessage()==null?"":"："+e.getMessage())+"；完整原因见 latest.log（SplineRoads/build）",t);
@@ -625,6 +631,7 @@ public final class RoadNetwork {
     return performTool(player,t);
   }
   private static String performTool(ServerPlayer player, CompoundTag t) {
+    if(RoadBuildJobs.busy(player.serverLevel()))throw new IllegalArgumentException("已有道路正在计算或保存，请等待完成");
     if(t.getString("Action").equals("tollCancelPreview")){TollTool.cancelPreview(player,t);return "";}
     long now = player.serverLevel().getGameTime();
     boolean preview=t.getString("Action").equals("elevatedAccessPreview")||t.getString("Action").equals("deletePreview")||t.getString("Action").equals("laneRampDeletePreview")||t.getString("Action").equals("tollPreview")||t.getString("Action").equals("interchangePreview")||t.getString("Action").equals("laneRampPreview");
@@ -671,7 +678,7 @@ public final class RoadNetwork {
       case "tollBuild" -> {TollTool.selection(player,tool,t);return TollRoads.build(level,player,t);}
       case "tollDelete" -> {TollRoads.remove(level,player,t.getUUID("Id"));return "收费站已删除，原端点与外接道路保留";}
       case "lanePoint" -> {if(!(tool.getItem() instanceof LanePointTool))throw new IllegalArgumentException("请手持车道点工具");return LanePointTool.edit(level,player,t);}
-      case "laneRampRoad" -> {if(!(tool.getItem() instanceof RoadTool))throw new IllegalArgumentException("请手持道路连接器");return LaneRamps.editRoad(level,player,t);}
+      case "laneRampRoad" -> {if(!(tool.getItem() instanceof RoadTool))throw new IllegalArgumentException("请手持道路连接器");Interchanges.requireRoadEditor(data,t.getUUID("Id"));return backgroundEdit(player,t,d->LaneRamps.editRoad(level,null,t));}
       case "laneRampPreview" -> {if(!(tool.getItem() instanceof LaneRampTool))throw new IllegalArgumentException("请手持匝道连接器");RoadPlanningJobs.begin(player,tool,t);return "匝道正在后台规划";}
       case "laneRamp" -> {if(!(tool.getItem() instanceof LaneRampTool))throw new IllegalArgumentException("请手持匝道连接器");return LaneRamps.build(player,tool,t);}
       case "laneRampDeletePreview", "laneRampDelete" -> {if(!(tool.getItem() instanceof LaneRampTool))throw new IllegalArgumentException("请手持匝道连接器");return LaneRampTool.deletion(player,tool,t,action.equals("laneRampDelete"));}
@@ -739,6 +746,7 @@ public final class RoadNetwork {
       case "connect" -> {
         BlockPos a = BlockPos.of(t.getLong("A")), b = BlockPos.of(t.getLong("B"));
         UUID id = t.hasUUID("Id") ? t.getUUID("Id") : null;
+        Interchanges.requireRoadEditor(data,id);
         var settingsTag=t.getCompound("Settings");
         if(id!=null&&t.contains("BaseSettings")) {
           var current=data.editableRoad(id);
@@ -786,6 +794,32 @@ public final class RoadNetwork {
       }
       default -> throw new IllegalArgumentException("未知操作");
     }
+  }
+  private static String backgroundEdit(ServerPlayer player,CompoundTag command,java.util.function.Function<RoadData,String> operation){
+    return backgroundEdit(player,command,operation,()->{});
+  }
+  private static String backgroundEdit(ServerPlayer player,CompoundTag command,java.util.function.Function<RoadData,String> operation,Runnable success){
+    RoadBuildJobs.submit(player.serverLevel(),player,operation).whenComplete((message,failure)->{
+      if(failure!=null){logCrossingFailure(command.getString("Action"),failure instanceof RuntimeException e?e:new RuntimeException(failure));result(player,false,failure.getMessage()==null?"道路计算失败，未写入世界":failure.getMessage(),command);}
+      else {success.run();result(player,true,message,command);}
+    });
+    var pending=new CompoundTag();pending.putString("Type","buildPending");RoadActionContext.echo(command,pending);send(player,pending);
+    player.displayClientMessage(Component.literal("道路正在后台计算，可继续操作；完成后会通知你。"),false);
+    throw new RoadBuildJobs.Pending();
+  }
+  private static String finishConnect(ServerPlayer player,ItemStack tool,ServerLevel level,RoadData data,com.sora.splineroads.core.RoadGeometry.Settings settings,RoadRecord r){
+        com.sora.splineroads.world.ItemTag.of(tool).remove(CurveControlNodes.KEY);
+        com.sora.splineroads.world.ItemTag.of(tool).put("Settings", RoadRecord.writeSettings(com.sora.splineroads.core.RoadPreferences.fresh(settings)));
+        com.sora.splineroads.world.ItemTag.of(tool).putInt("PreferencesVersion", 3);
+        if(ManualPlanner.ownsTool(player,tool)){
+          com.sora.splineroads.world.ItemTag.of(tool).remove("Start");com.sora.splineroads.world.ItemTag.of(tool).remove("CurveThrough");
+          return "道路已建成；请重新选择 A 和 B";
+        }
+        BlockPos next=AutoJunctions.center(data,r.a())!=null?r.a():r.b();
+        com.sora.splineroads.world.ItemTag.of(tool).putLong("Start",next.asLong());
+        com.sora.splineroads.world.ItemTag.of(tool).putString("Dimension", level.dimension().location().toString());
+        if(AutoJunctions.center(data,next)!=null)return "道路和路口已更新；保留中心端点，可直接选择下一方向的外侧端点";
+        return "道路已建成并自动清障；继续右键下一个端点即可续接";
   }
 
   private static void requireGenerator(ItemStack stack, CompoundTag command, RoadData data) {

@@ -40,7 +40,12 @@ public final class OneSidedJunctions {
   public static String buildRoadSelected(ServerLevel level,ServerPlayer player,CompoundTag command,net.minecraft.world.item.ItemStack stack){
     var tool=ItemTag.of(stack);
     if(!command.hasUUID("Id")&&(!level.dimension().location().toString().equals(tool.getString("Dimension"))||!tool.contains("SideSelection")||!tool.getCompound("SideSelection").equals(selection(command))))throw new IllegalArgumentException("连接选点已失效，请重新选择附属点和道路端点");
-    String result=build(level,player,command,RoadRecord.readSettings(command.getCompound("Settings")));
+    var settings=command.getCompound("Settings");
+    if(command.hasUUID("Id")){
+      var current=SideRoads.payload(payload(level,player,command.getUUID("Id"))).getCompound("Settings");
+      settings=com.sora.splineroads.net.RoadDraft.reconcileSettings(com.sora.splineroads.net.RoadDraft.editableSettings(current),settings,current);
+    }
+    String result=build(level,player,command,RoadRecord.readSettings(settings));
     for(String key:List.of("SideSelection","SideMain","SidePoint","Start"))tool.remove(key);
     return result;
   }
@@ -56,7 +61,7 @@ public final class OneSidedJunctions {
     var main=RoadData.get(level).index.roads.get(mainId);if(main==null)throw new IllegalArgumentException("主路已变化，请重新选择附属点");
     JunctionPointTool.requireDifferent(level,branch,main.record);
     if(!SideHosts.attachable(main.record))throw new IllegalArgumentException("请选择普通主路路段的附属点；不能直接占用路口铺装或立交组成段");
-    if(level.getBlockEntity(branch) instanceof NodeEntity node&&node.junctionSource!=null)return JunctionPointConnections.create(level,player,main.record,pointId,branch,mainFirst,fallback);
+    if(RoadBuildWorld.entity(level,branch) instanceof NodeEntity node&&node.junctionSource!=null)return JunctionPointConnections.create(level,player,main.record,pointId,branch,mainFirst,fallback);
     var t=new CompoundTag();t.putBoolean("OneSided",true);t.putUUID("Main",mainId);t.putUUID("AttachedPoint",pointId);t.putLong("Branch",branch.asLong());t.putBoolean("MainFirst",mainFirst);t.put("Fallback",RoadRecord.writeSettings(fallback));
     var original=SideHosts.original(RoadData.get(level),main.record);t.put("OriginalMain",original.save());return fresh(level,player,t,original);
   }
@@ -87,6 +92,7 @@ public final class OneSidedJunctions {
       var link=links.get(0);if(!AutoJunctions.ordinary(link.record))throw new IllegalArgumentException("支路须为普通道路端点");if(player!=null)RoadData.requireOwner(player,link.record.owner());
       boolean first=branch.equals(link.record.a());var sample=first?link.mesh.first():link.mesh.last();inward=sample.left().left().mul(first?1:-1);
       profile=RoadEndpointSections.orient(link.record.settings().taper(sample.halfWidth()*2,sample.halfWidth()*2),first);
+      profile=withPort(profile,link.mesh,sample,first);
       if(!RoadProfile.catalog(profile.style()).twoWay()&&incoming==first)throw new IllegalArgumentException("所选 A→B 与现有单行支路方向冲突，请按行驶方向重新选择");
       incoming=!first;node=new Node(sample.center(),RoadPlanner.yaw(inward),(first?-1:1)*(first?link.record.start():link.record.end()).grade());
       t.putUUID("BranchRoad",link.record.id());t.putInt("BranchSignature",link.record.header().hashCode());
@@ -106,10 +112,11 @@ public final class OneSidedJunctions {
     for(int i=0;i<2;i++){
       var port=RoadSlicing.at(mesh,i==0?from:to);V f=port.left().left().mul(i==0?-1:1);
       var section=section(RoadEndpointSections.orient(original.settings().taper(port.halfWidth()*2,port.halfWidth()*2),i==1));
+      section=withPort(section,mesh,port,i==1);
       double d=.1;var before=RoadSlicing.at(mesh,Math.max(0,port.distance()-d));var after=RoadSlicing.at(mesh,Math.min(mesh.length(),port.distance()+d));double grade=(after.center().y()-before.center().y())/Math.max(1e-7,after.center().sub(before.center()).horizontalLength())*(i==0?1:-1);
       arms.add(JunctionSpec.arm(new Node(port.center(),RoadPlanner.yaw(f),grade),f,section,true,i).attached(true).crossing(false).signs(i==(side>0?0:1),false));
     }
-    arms.add(JunctionSpec.arm(node,inward,profile,incoming,2).attached(!links.isEmpty()).signs(false,true));
+    arms.add(JunctionSpec.arm(node,inward,profile,incoming,2).attached(!links.isEmpty()).signs(true,true));
     if(previous!=null)for(int i=0;i<3;i++){
       var old=previous.arms().get(i);var a=arms.get(i);
       if((i!=2||!t.contains("ConnectionSettings"))&&(a.incoming()!=old.incoming()||a.outgoing()!=old.outgoing()||a.width()!=old.width()))throw new IllegalArgumentException("接入道路断面已变化，请重新建立单边路口");
@@ -128,7 +135,7 @@ public final class OneSidedJunctions {
   }
   private static String build(ServerLevel level,ServerPlayer player,CompoundTag command,Settings roadSettings){
     if(command.getBoolean("MixedMarker")||command.hasUUID("Id")&&JunctionPointConnections.saved(RoadData.get(level),command.getUUID("Id")))return JunctionPointConnections.build(level,player,command,roadSettings);
-    if(!command.hasUUID("Id")&&!command.getBoolean("MixedMarker")&&level.getBlockEntity(BlockPos.of(command.getLong("Branch"))) instanceof NodeEntity marker&&marker.junctionSource!=null)throw new IllegalArgumentException("请重新选择路口点与附属点");
+    if(!command.hasUUID("Id")&&!command.getBoolean("MixedMarker")&&RoadBuildWorld.entity(level,BlockPos.of(command.getLong("Branch"))) instanceof NodeEntity marker&&marker.junctionSource!=null)throw new IllegalArgumentException("请重新选择路口点与附属点");
     if(command.getBoolean("Paired")||command.hasUUID("Id")&&PairedSideJunctions.saved(RoadData.get(level),command.getUUID("Id")))return PairedSideJunctions.build(level,player,command,roadSettings);
     try(var work=RoadWorkChunks.open(level)){
       var data=RoadData.get(level);UUID group=command.hasUUID("Id")?command.getUUID("Id"):UUID.randomUUID();boolean editing=command.hasUUID("Id");
@@ -167,5 +174,14 @@ public final class OneSidedJunctions {
     return requested;
   }
   private static Settings section(Settings s){return s.options(s.options().lanePoints(LanePoints.Data.EMPTY).attachments(RoadAttachments.Data.EMPTY));}
+  static Settings withPort(Settings settings,Mesh mesh,Sample sample,boolean reverse){
+    var layout=RoadProfile.layout(mesh,sample);double sign=reverse?-1:1;
+    var port=new RoadTransitions.Port(reverse?-layout.motorMax():layout.motorMin(),
+        reverse?-layout.motorMin():layout.motorMax(),layout.median(),
+        layout.dividers().stream().map(d->sign*d).sorted().toList(),
+        Math.max(0,RoadProfile.curbExtent(layout,sample,reverse?-1:1)),
+        Math.max(0,RoadProfile.curbExtent(layout,sample,reverse?1:-1)),sign*layout.medianCenter());
+    return settings.options(settings.options().ends(settings.options().ends().port(port)));
+  }
   private OneSidedJunctions(){}
 }

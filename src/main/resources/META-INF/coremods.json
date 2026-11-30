@@ -1,4 +1,5 @@
 {
   "splineroads_terrain_upload": "coremods/terrain_upload.js",
-  "splineroads_mtr_snapshot": "coremods/mtr_snapshot.js"
+  "splineroads_mtr_snapshot": "coremods/mtr_snapshot.js",
+  "splineroads_xaero_roads": "coremods/xaero_roads.js"
 }

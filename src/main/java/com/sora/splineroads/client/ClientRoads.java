@@ -28,7 +28,7 @@ public final class ClientRoads {
     if(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit){var pos=RoadTool.endpointAtHit(mc.level,hit.getBlockPos(),hit.getLocation());var t=new CompoundTag();t.putString("Action","curveControl");t.putLong("Pos",pos.asLong());beginWorldEdit();sendAction(t);}
   }
   public static final RoadIndex INDEX = new RoadIndex(true);
-  static {INDEX.changed=id->{ClientToolIndex.changed(id);SmartSignClient.candidatesChanged(id);SidewalkBlockModels.changed(INDEX,id);};}
+  static {INDEX.changed=id->{ClientToolIndex.changed(id);SmartSignClient.candidatesChanged(id);SidewalkBlockModels.changed(INDEX,id);};INDEX.published=XaeroRoadMap::changed;}
   public static CompoundTag draft;
   private static final com.sora.splineroads.core.RoadEditRequests editRequests = new com.sora.splineroads.core.RoadEditRequests();
   private static final Object WORLD_EDITOR = new Object();
@@ -174,6 +174,7 @@ public final class ClientRoads {
           () -> {
             System.getLogger("SplineRoads").log(System.Logger.Level.INFO, "[SR] client setup work start");
             RoadBlocks.clientIndex = l -> INDEX;
+            XaeroRoadMap.setup();
             RoadTool.openClient = ClientRoads::open;RoadSplitTool.activateClient=RoadSplitterClient::activate;
             RoadVoxyBridge.install();
           });
@@ -187,6 +188,14 @@ public final class ClientRoads {
   private static void receive(CompoundTag t, RoadIndex.Built decoded,List<RoadIndex.Built> batch,RoadPreviewData prepared) {
     Minecraft mc = Minecraft.getInstance();
     String type = t.getString("Type");
+    if(type.equals("buildPending")){
+      if(!t.hasUUID("ReplyId"))return;
+      var request=editRequests.pending(t.getUUID("ReplyId"),t.getLong("ReplyGeneration"),t.getString("ReplyAction"),t.getString("ReplyTarget"));
+      if(request!=null&&mc.screen==request.owner()){
+        mc.setScreen(null);preview=null;nodePreviews=List.of();RoadRenderer.previewCandidates(List.of());
+      }
+      return;
+    }
     if (type.equals("open")) {
       if(t.contains("Dimension")&&(mc.level==null||!mc.level.dimension().location().toString().equals(t.getString("Dimension"))))return;
       open(t.getCompound("Payload"),prepared);

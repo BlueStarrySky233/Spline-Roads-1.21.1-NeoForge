@@ -156,11 +156,8 @@ public record RoadRecord(
     this(id, owner, a, b, start, end, settings, automatic, clearance, List.of());
   }
 
-  private static final int MAX_STRUCTURES=50_000;
   public RoadRecord {
-    if(structures.size()>MAX_STRUCTURES)throw new IllegalArgumentException(com.sora.splineroads.core.RoadPartCompaction.budgetMessage(id,structures,MAX_STRUCTURES));
     structures = junction==null?List.copyOf(structures):com.sora.splineroads.core.JunctionSignals.refreshHeads(structures,junction.get().structures());
-    if(structures.size()>MAX_STRUCTURES)throw new IllegalArgumentException(com.sora.splineroads.core.RoadPartCompaction.budgetMessage(id,structures,MAX_STRUCTURES));
     alignment = List.copyOf(alignment);
   }
 
@@ -222,7 +219,6 @@ public record RoadRecord(
 
   private byte[] packStructures() {return packStructures(structures);}
   public static byte[] packStructures(List<Part> structures) {
-    if(structures.size()>MAX_STRUCTURES)throw new IllegalArgumentException("设施数量 "+structures.size()+" 超过每路上限 "+MAX_STRUCTURES);
     try {
       var bytes = new ByteArrayOutputStream();
       var out = new DataOutputStream(bytes);
@@ -261,7 +257,7 @@ public record RoadRecord(
     try {
       var in = new DataInputStream(new ByteArrayInputStream(bytes));
       int count = in.readInt();boolean corners=count==-32,models=corners||count==-31;if(models)count=in.readInt();
-      if (count < 0 || count > MAX_STRUCTURES || (long) count * 66 > bytes.length - 4)
+      if (count < 0 || (long) count * 66 > bytes.length - 4)
         throw new IOException("invalid structure count");
       List<Part> parts = new ArrayList<>(count);
       var materials = com.sora.splineroads.core.RoadStructures.Material.values();
@@ -776,7 +772,7 @@ public record RoadRecord(
       new com.sora.splineroads.core.WeakIdentityCache<>(2048,750_000,m->m.samples().size());
   private static final com.sora.splineroads.core.WeakIdentityCache<RoadRecord,Mesh> SHAPED_MESHES =
       new com.sora.splineroads.core.WeakIdentityCache<>(2048,750_000,m->m.samples().size());
-  public static void clearMeshCaches(){com.sora.splineroads.core.RoadRaster.clearSavedRasters();com.sora.splineroads.core.RoadTunnelSpace.clearPreparedCache();RAW_MESHES.clear();SHAPED_MESHES.clear();TOLL_PLANS.clear();}
+  public static void clearMeshCaches(){JunctionCodec.clearSources();RoadIndex.clearEditFootprints();com.sora.splineroads.core.RoadRaster.clearSavedRasters();com.sora.splineroads.core.RoadTunnelSpace.clearPreparedCache();RAW_MESHES.clear();SHAPED_MESHES.clear();TOLL_PLANS.clear();}
   public static String meshCacheStats(){return "raw="+RAW_MESHES.stats()+", shaped="+SHAPED_MESHES.stats();}
   public boolean legacyRailway(){return railway()&&!settings.options().railbed().active();}
   public boolean railway(){return settings.style()==Style.RAILBED;}

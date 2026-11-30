@@ -11,6 +11,8 @@ import net.minecraft.world.phys.AABB;
 final class RoadTerrain {
  /** One transaction's restored-terrain column index, shared by every replanned road. */
  static final class Cache extends HashMap<BlockPos,List<AABB>> {
+  private record Probe(double x,double z,double y){}
+  final Map<Probe,Double> surfaces=new HashMap<>();
   final Map<Mesh,List<RoadAutoTunnels.RoofRegion>> cycleRoofs=new IdentityHashMap<>();
   final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap originalTop=new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
   Cache(Map<Long,BlockState> retained,Map<Long,BlockState> originals){
@@ -30,6 +32,10 @@ final class RoadTerrain {
       return Math.min(solidTop(x,z,deckY),deckY);
     }
     public double surface(double x,double z,double roadY){
+      if(terrainCache instanceof Cache cache)return cache.surfaces.computeIfAbsent(new Cache.Probe(x,z,roadY),p->surfaceUncached(x,z,roadY));
+      return surfaceUncached(x,z,roadY);
+    }
+    private double surfaceUncached(double x,double z,double roadY){
       double surface=cover.surface(x,z,roadY,probe->solidTop(x,z,probe));
       // A marker, an old excavated portal or a shallow natural cavity can break
       // the connected column at deck level. Actual soil at roof height still
@@ -48,11 +54,11 @@ final class RoadTerrain {
       return surface;
     }
     private double solidTop(double x,double z,double deckY){
-      BlockPos key = BlockPos.containing(x, Math.min(level.getMaxBuildHeight()-1,deckY), z);
+      BlockPos key = BlockPos.containing(x, Math.min(RoadBuildWorld.max(level)-1,deckY), z);
       if(!RoadWorkChunks.terrainAvailable(level,key))return Double.NaN;
       var surfaces=terrainCache.computeIfAbsent(key,k->{
         var out=new ArrayList<AABB>();
-        int bottom=Math.max(level.getMinBuildHeight(),key.getY()-(int)RoadStructures.MAX_DROP);
+        int bottom=Math.max(RoadBuildWorld.min(level),key.getY()-(int)RoadStructures.MAX_DROP);
         int first=key.getY();
         if(terrainCache instanceof Cache indexed){
           // WORLD_SURFACE bounds real non-air blocks. Restored terrain can be
@@ -64,7 +70,7 @@ final class RoadTerrain {
         for(int y=first;y>=bottom;y--){
           RoadPlanningBudget.check();
           BlockPos p=new BlockPos(key.getX(),y,key.getZ());
-          if(!level.hasChunkAt(p))break;
+          if(!RoadBuildWorld.loaded(level,p))break;
           BlockState state=RoadPlanInputs.state(level,p);
           state=RoadFoundation.source(p.asLong(),state,
               RoadBlocks.isCollider(state)||state.is(SplineRoads.TUNNEL_AIR.get()),
@@ -73,7 +79,7 @@ final class RoadTerrain {
           if(state.is(net.minecraft.tags.BlockTags.LEAVES)
               ||state.is(net.minecraft.tags.BlockTags.LOGS)
               ||state.is(SplineRoads.NODE.get())||!state.getFluidState().isEmpty())continue;
-          var shape=state.getCollisionShape(level,p);
+          var shape=state.getCollisionShape(RoadBuildWorld.blocks(level),p);
           for(var box:shape.toAabbs())out.add(box.move(p));
           // A full cube hides every lower surface in this column.
           if(y<key.getY()&&net.minecraft.world.level.block.Block.isShapeFullBlock(shape))break;
