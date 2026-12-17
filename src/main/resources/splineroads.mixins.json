@@ -5,12 +5,21 @@
   "compatibilityLevel": "JAVA_21",
   "plugin": "com.sora.splineroads.mixin.SplineRoadsMixinPlugin",
   "mixins": [
+    "LevelMixin",
+    "ServerChunkCacheMixin",
+    "LevelChunkMixin",
+    "WalkNodeEvaluatorMixin",
+    "GroundPathNavigationMixin",
     "SimulatorMixin",
-    "DataMixin",
-    "BlockNodeMixin"
+    "VetturaDecksMixin"
   ],
   "client": [
-    "RenderRailsMixin",
+    "ClientPacketListenerMixin",
+    "ClientChunkCacheMixin",
+    "LevelRendererMixin",
+    "SectionOcclusionGraphMixin",
+    "DhLegacyRoadsMixin",
+    "OculusDhRoadsMixin",
     "XaeroWorldMapMixin",
     "XaeroMinimapWriterMixin"
   ],
