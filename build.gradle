@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'com.sora.splineroads'
-version = '1.21.1-2.2-1'
+version = '1.21.1-3.0.0-1'
 base { archivesName = 'splineroads' }
 
 // Target Java 21 bytecode without requiring a locally provisioned JDK 21 toolchain.
@@ -55,6 +55,10 @@ dependencies {
     } else {
         compileOnly "maven.modrinth:minecraft-transit-railway:${mtrCoordinate}"
     }
+    // Distant Horizons API is optional at runtime (the mod checks DistantHorizons' version);
+    // compile against the 7.3.0 API shared by the 1.21.1 wheel.
+    compileOnly 'maven.modrinth:distanthorizonsapi:TuyyGndu'
+    compileOnly 'maven.modrinth:distanthorizons:9w34y8ai' // DH 3.3.x core types for the legacy far-road mixin
 }
 
 // Legacy 1.20.1 artifacts kept on disk for reference only; never packaged.
@@ -62,10 +66,7 @@ tasks.named('processResources', ProcessResources) {
     exclude 'META-INF/mods.toml'
     exclude 'META-INF/coremods.json'
     exclude 'coremods/**'
-    exclude 'data/splineroads/recipes/**'
-    exclude 'data/splineroads/loot_tables/**'
-    exclude 'data/minecraft/tags/blocks/**'
-    from('LICENSE') { into 'META-INF'; rename { 'LICENSE.txt' } }
+          from('LICENSE') { into 'META-INF'; rename { 'LICENSE.txt' } }
     from('THIRD_PARTY_NOTICES.md') { into 'META-INF' }
     from('THIRD_PARTY_LICENSES') { into 'META-INF/licenses' }
 }

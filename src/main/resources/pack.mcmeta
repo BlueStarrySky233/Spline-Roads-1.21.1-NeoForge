@@ -1,7 +1,1 @@
-{
-  "pack": {
-    "pack_format": 48,
-    "supported_formats": [0, 2147483647],
-    "description": "Spline Roads resources"
-  }
-}
+{"pack":{"pack_format":34,"description":"Spline Roads resources"}}
